@@ -997,6 +997,9 @@ final class LibraryModel: ObservableObject {
     }
     @Published var current: UUID?
     @Published var activeEntry: LibraryEntry?
+    var activeUsesNeonDockControls: Bool {
+        activeEntry.map(NeonDockArtwork.isPUKEY) ?? false
+    }
     @Published var menu = false
     @Published var performance = false
     @Published var liveLogs = false
@@ -1704,6 +1707,17 @@ final class LibraryModel: ObservableObject {
     /// Dock start): it is neither added to the library nor stamped as played.
     /// `dock`: the game a Madeira Dock start launches (DockStartScreen).
     func begin(_ entry: LibraryEntry, remember: Bool = true, dock: DockGame? = nil) {
+        var entry = entry
+        if entry.controls == nil && NeonDockArtwork.isPUKEY(entry) {
+            // A game-specific starter, not a global layout: saved edits and a
+            // deliberately hidden overlay remain untouched on later launches.
+            entry.controls = [
+                TouchControl(nx: 0.145, ny: 0.79, scale: 1.65, action: .joystickWASD),
+                TouchControl(nx: 0.855, ny: 0.78, scale: 1.08, action: .key(0x0D), confirmLabel: "OK"),
+            ]
+            entry.zones = []
+            entry.touchControls = true
+        }
         wine_exit_status_reset()
         JITPoolMeter.reset(); smallPoolNoted = false
         quitRequested = false
@@ -3299,6 +3313,163 @@ struct LibraryGroupedGames<LocalCell: View>: View {
     }
 }
 
+/// A game is bundled only by an opt-in private, local build.
+private enum NeonDockPrivateGame {
+    static let directory = "NeonDock-PUKEY-1.0.2"
+    static let executable = "PUKEY_GODDESS_SHOT_TRICK/Binaries/Win64/PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe"
+    static let relativePath = directory + "/" + executable
+
+    static var source: URL? {
+        let url = Bundle.main.bundleURL.appendingPathComponent("NeonDockPrivateGame", isDirectory: true)
+        return FileManager.default.fileExists(atPath: url.appendingPathComponent(executable).path) ? url : nil
+    }
+
+    /// The Wine drive is writable; the installed iOS bundle is not.
+    /// Stage a new copy atomically; do not overwrite any existing folder or saves.
+    static func install(source: URL, drive: URL) throws -> URL {
+        let fm = FileManager.default
+        let target = drive.appendingPathComponent(directory, isDirectory: true)
+        let program = target.appendingPathComponent(executable)
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: drive.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LibraryError.message("The Wine drive is not ready yet.")
+        }
+        let staging = drive.appendingPathComponent(".neondock-game-" + UUID().uuidString, isDirectory: true)
+        if fm.fileExists(atPath: target.path) {
+            guard program.resolvingSymlinksInPath().path.hasPrefix(drive.path + "/" + directory + "/"),
+                  fm.fileExists(atPath: program.path) else {
+                throw LibraryError.message("There is already a folder for this version. I left it untouched.")
+            }
+            return program
+        }
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: source, to: staging)
+        guard fm.fileExists(atPath: staging.appendingPathComponent(executable).path) else {
+            throw LibraryError.message("The bundled game is missing its Windows executable.")
+        }
+        try fm.moveItem(at: staging, to: target)
+        return program
+    }
+}
+
+/// Artwork is local to this installation. No game images are bundled or fetched.
+fileprivate struct NeonDockArtwork {
+    let catalog: UIImage
+    let cover: UIImage
+    let playPage: UIImage
+
+    static func load() -> Self? {
+        let local = LibraryModel.documents.appendingPathComponent("NeonDock", isDirectory: true)
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("NeonDockArtwork", isDirectory: true)
+        func pack(at root: URL) -> Self? {
+            func image(_ name: String) -> UIImage? {
+                let url = root.appendingPathComponent(name)
+                guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                      (1...20_000_000).contains(size), let image = UIImage(contentsOfFile: url.path),
+                      image.cgImage?.width == 2420, image.cgImage?.height == 1668 else { return nil }
+                return image
+            }
+            guard let catalog = image("catalog.jpg"), let cover = image("pukey-cover.png"),
+                  let playPage = image("pukey-play.jpg") else { return nil }
+            return Self(catalog: catalog, cover: cover, playPage: playPage)
+        }
+        // Never mix frames between an incomplete local pack and the bundled art.
+        return pack(at: local) ?? pack(at: bundled)
+    }
+
+    static func isPUKEY(_ entry: LibraryEntry) -> Bool {
+        guard entry.desktop != true else { return false }
+        if entry.steamAppID == 4150720 || entry.steamID == 4150720 { return true }
+        let title = entry.title.lowercased().filter { $0.isLetter || $0.isNumber }
+        return ["pukeygoddessshottrick", "drunkengoddessreflux"].contains { name in
+            if title == name { return true }
+            guard title.hasPrefix(name) else { return false }
+            let tail = title.dropFirst(name.count)
+            let version = tail.first == "v" ? tail.dropFirst() : tail
+            return !version.isEmpty && version.allSatisfy { $0.isNumber }
+        }
+    }
+
+    // Never decide between an old copy and a new one by library order.
+    static func unambiguousEntry(_ entries: [LibraryEntry]) -> LibraryEntry? {
+        let eligible = entries.filter { $0.listedInLibrary && isPUKEY($0) }
+        if NeonDockPrivateGame.source != nil {
+            let bundled = eligible.filter { $0.relativePath == NeonDockPrivateGame.relativePath }
+            if bundled.count == 1 { return bundled.first }
+        }
+        guard eligible.count == 1 else { return nil }
+        return eligible.first
+    }
+}
+
+/// Reuses the same live JIT state as the stock Enable JIT control.
+private struct NeonDockJITBadge: View {
+    @ObservedObject private var state = LibraryJITState.shared
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(state.enabled ? Color(red: 0.39, green: 0.96, blue: 0.72) :
+                                      Color(red: 1, green: 0.67, blue: 0.48))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(state.enabled ? "JIT включён" : "JIT выключен")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(red: 0.10, green: 0.045, blue: 0.15).opacity(0.94), in: Capsule())
+        .overlay { Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1) }
+        .allowsHitTesting(false)
+        .onAppear { state.refresh() }
+    }
+}
+
+/// Art and hit areas share the same fitted coordinate space, including in Split View.
+private struct NeonDockBoard: View {
+    let backdrop: UIImage
+    var cover: UIImage? = nil
+    let target: CGRect
+    let label: String
+    var pending = false
+    var reportFrame: (CGRect) -> Void = { _ in }
+    let activate: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let scale = min(geo.size.width / 2420, geo.size.height / 1668)
+            let width = 2420 * scale, height = 1668 * scale
+            ZStack {
+                Color.black
+                ZStack(alignment: .topLeading) {
+                    Image(uiImage: backdrop).resizable().accessibilityHidden(true)
+                    if let cover {
+                        Image(uiImage: cover).resizable().accessibilityHidden(true)
+                    }
+                    Button(action: activate) {
+                        ZStack {
+                            Rectangle().fill(.clear)
+                            if pending { ProgressView().tint(.white).padding(10).background(.black, in: Capsule()) }
+                        }
+                        .contentShape(Rectangle())
+                        .frame(width: target.width * width, height: target.height * height)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reportFrame($0) }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(pending)
+                    .accessibilityLabel(Text(label))
+                    .position(x: target.midX * width, y: target.midY * height)
+                }
+                .frame(width: width, height: height)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            NeonDockJITBadge().padding(12)
+        }
+    }
+}
+
 struct LibraryView: View {
     @ObservedObject private var model = LibraryModel.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -3318,6 +3489,10 @@ struct LibraryView: View {
     }
     @State private var browser = false
     @State private var selected: LibraryEntry?
+    @State private var neonDockArt: NeonDockArtwork?
+    @State private var showStockCatalog = false
+    @State private var installingBundledGame = false
+    @State private var attemptedBundledGame = false
     @State private var search = ""
     /// The Settings tab's own search text, kept apart from the library's.
     @State private var settingsSearch = ""
@@ -3382,7 +3557,16 @@ struct LibraryView: View {
         // names stay for VoiceOver.
         TabView(selection: Binding(get: { tab }, set: { switchTab(to: $0) })) {
             // The card layouts: the zoomable page or the original one (LibraryGridArm).
-            Group { if LibraryGridArm.zoomable(setting: zoomableGrid, layout: layout) { zoomableLibrary } else { library } }
+            Group {
+                if let art = neonDockArt, !showStockCatalog, search.isEmpty,
+                   let pukey = NeonDockArtwork.unambiguousEntry(model.entries) {
+                    NeonDockBoard(backdrop: art.catalog, cover: art.cover,
+                                  target: CGRect(x: 0.05, y: 0.255, width: 0.334, height: 0.455),
+                                  label: pukey.title) { selected = pukey }
+                        .modifier(LibrarySheets(model: model, browser: $browser, selected: $selected, play: play, jit: jit, neonDockArt: art))
+                } else if LibraryGridArm.zoomable(setting: zoomableGrid, layout: layout) { zoomableLibrary }
+                else { library }
+            }
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
                 .tabItem { Image(systemName: "square.grid.2x2.fill").accessibilityLabel("Library") }
                 .tag(0)
@@ -3416,7 +3600,21 @@ struct LibraryView: View {
         } message: { Text(model.error ?? "") }
         // Signing that runs out: the refresh, and the offer when it could not run (SigningRefresh.swift).
         .modifier(SigningRefreshOffer())
-        // A setup opened from Files, a chat or a madeira://setup link (GameSetupShare.swift).
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            neonDockArt = NeonDockArtwork.load()
+            await prepareBundledGame()
+        }
+        .overlay(alignment: .bottom) {
+            if installingBundledGame {
+                ProgressView("Подготовка встроенной игры…")
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 56)
+                    .allowsHitTesting(false)
+            }
+        }
+        // A setup opened from Files, a chat or a madeiratouchlab://setup link (GameSetupShare.swift).
         .modifier(GameSetupInboxPresenter())
         .fullScreenCover(isPresented: $onboarding.presented) { OnboardingView() }
         .onAppear {
@@ -3438,9 +3636,34 @@ struct LibraryView: View {
             if selected == nil, !browser, !onboarding.presented, command == "tab" { switchTab(to: 1 - tab) }
         }
     }
+    @MainActor private func prepareBundledGame() async {
+        guard !attemptedBundledGame, !installingBundledGame,
+              let source = NeonDockPrivateGame.source else { return }
+        guard !model.entries.contains(where: { $0.relativePath == NeonDockPrivateGame.relativePath }) else { return }
+        let drive = LibraryModel.drive
+        guard FileManager.default.fileExists(atPath: drive.path) else { return }
+        attemptedBundledGame = true
+        installingBundledGame = true
+        defer { installingBundledGame = false }
+        do {
+            let program = try await Task.detached(priority: .utility) {
+                try NeonDockPrivateGame.install(source: source, drive: drive)
+            }.value
+            guard !model.entries.contains(where: { $0.relativePath == NeonDockPrivateGame.relativePath }) else { return }
+            var entry = try LibraryModel.inspect(program)
+            entry.title = "PUKEY GODDESS SHOT TRICK v1.0.2"
+            model.save(entry)
+        } catch {
+            model.error = "Не удалось подготовить встроенную игру: " + error.localizedDescription
+        }
+    }
+
     @ToolbarContentBuilder private var libraryToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                if neonDockArt != nil {
+                    Button(showStockCatalog ? "NeonDock" : "Standard Library") { showStockCatalog.toggle() }
+                }
                 if zoomableGrid {
                     // The new grid is sized by pinching, so the layout menu has no card sizes: one "Cards" entry
                     // stands for the grid (either stored size), and the pinched size is kept.
@@ -3858,6 +4081,7 @@ private struct LibrarySheets: ViewModifier {
     @Binding var selected: LibraryEntry?
     var play: (LibraryEntry) -> Void
     @ObservedObject var jit: JITCoordinator
+    var neonDockArt: NeonDockArtwork? = nil
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $browser) {
@@ -3868,7 +4092,7 @@ private struct LibrarySheets: ViewModifier {
             }
             .sheet(item: $selected) { entry in
                 // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
-                LibraryDetail(entry: entry, play: { profile in
+                LibraryDetail(entry: entry, neonDockArt: NeonDockArtwork.isPUKEY(entry) ? neonDockArt : nil, play: { profile in
                     play(profile)
                     // Not while Play is still enabling JIT: the session's start, an error, or
                     // JIT setup closes the page then.
@@ -3965,6 +4189,14 @@ struct LibraryDetail: View {
     @State private var setupError: String?
     /// Where Play is on screen: the starting screen grows out of it (LaunchCurtain).
     @State private var playFrame: CGRect = .zero
+    private let neonDockArt: NeonDockArtwork?
+    fileprivate init(entry: LibraryEntry, neonDockArt: NeonDockArtwork? = nil,
+                     play: @escaping (LibraryEntry) -> Void) {
+        _entry = State(initialValue: entry)
+        self.neonDockArt = neonDockArt
+        self.play = play
+    }
+    @State private var showStandardControls = false
     /// Settings › Sync engine, read when the details open: the fastsync switches
     /// below only apply while it is Fastsync.
     @State private var syncEngine = SyncEngine.current
@@ -4473,6 +4705,46 @@ struct LibraryDetail: View {
     }
 
     var body: some View {
+        Group {
+            if let art = neonDockArt, !showStandardControls {
+                NeonDockBoard(backdrop: art.playPage,
+                              target: CGRect(x: 0.418, y: 0.226, width: 0.444, height: 0.377),
+                              label: L("Play"), pending: leaving,
+                              reportFrame: { playFrame = $0 }, activate: start)
+                    .overlay(alignment: .topTrailing) {
+                        HStack(spacing: 4) {
+                            Button { model.save(entry); dismiss() } label: {
+                                Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Back").disabled(leaving)
+                            Button { showStandardControls = true } label: {
+                                Image(systemName: "gearshape").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Game details").disabled(leaving)
+                        }.padding(12)
+                    }
+                    .foregroundStyle(.white)
+                    .alert(L("Game details"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                        Button("OK", role: .cancel) {}
+                    } message: { Text(error ?? "") }
+            } else {
+                standardDetails
+            }
+        }
+        .onAppear {
+            if neonDockArt != nil && !showStandardControls {
+                if entry.steamAppID != nil { MadeiraDockModel.shared.refresh(); SteamGamesModel.shared.refresh() }
+                migrateEntryOptions()
+                prepareRecommendation()
+                reloadBCD()
+            }
+        }
+        .onReceive(LibraryController.shared.commands) { command in
+            guard neonDockArt != nil, !showStandardControls, !leaving, error == nil else { return }
+            if command == "back" { model.save(entry); dismiss() }
+            if command == "accept" { start() }
+        }
+    }
+
+    private var standardDetails: some View {
         NavigationStack(path: $path) {
             Form {
                 Section {
@@ -5945,12 +6217,30 @@ struct LibraryHUD: View {
         }
     }
 
+    private func sendPUKEYMenuKey(_ vk: Int32) {
+        guard let session = model.current, model.activeUsesNeonDockControls else { return }
+        model.menu = false
+        // Wait for the session overlay to step out of the way; never send
+        // an old button press to a different or already closed game.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard model.current == session, !model.menu else { return }
+            winios_post_key(vk, 1)
+            winios_post_key(vk, 0)
+        }
+    }
+
     private var menu: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack { Label("Session", systemImage: "gamecontroller.fill").font(.title2.bold()); Spacer(); Button("Done") { model.menu = false }.buttonStyle(.bordered) }
                 // The controls come first, the easiest to reach; the overlay settings last.
                 Toggle("Touch controls", isOn: $controls.visible)
+                if model.activeUsesNeonDockControls {
+                    HStack {
+                        Button("Назад", systemImage: "arrow.uturn.backward") { sendPUKEYMenuKey(0x09) }
+                        Button("Меню игры", systemImage: "list.bullet") { sendPUKEYMenuKey(0x1B) }
+                    }.buttonStyle(.bordered)
+                }
                 // The named layouts (Xbox controller, custom ones) live here in a session: this
                 // menu replaces the overlay's top bar, where the same menu sits outside the library.
                 if controls.visible && ControlPresetsModel.enabled {

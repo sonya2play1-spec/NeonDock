@@ -21,7 +21,7 @@
 //  sharer left at its default goes back to its default here too.
 //
 //  A setup also opens from the Files app or a chat (Open in Madeira), or as a
-//  madeira://setup?d=... link: the library then asks which game gets it.
+//  madeiratouchlab://setup?d=... link: the library then asks which game gets it.
 //
 //  Everything above "MARK: Views" is Foundation only:
 //  tests/host/check-game-setup-share.py compiles it with a test harness.
@@ -200,12 +200,12 @@ struct GameSetup {
     }
 
     /// A setup from text that holds one somewhere (a pasted chat message), or from a
-    /// madeira://setup?d=... link.
+    /// madeiratouchlab://setup?d=... link.
     init(text: String) throws {
         var token = ""
         if let range = text.range(of: Self.textPrefix) {
             token = String(text[range.upperBound...].prefix { $0.isLetter || $0.isNumber || "+/=-_".contains($0) })
-        } else if let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "madeira",
+        } else if let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), ["madeira", "madeiratouchlab"].contains(url.scheme?.lowercased() ?? ""),
                   url.host == "setup",
                   let d = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "d" })?.value {
             token = d
@@ -369,7 +369,7 @@ extension GameSetup {
     }
 }
 
-/// A setup opened from outside the library (Files, a chat, a madeira://setup link),
+/// A setup opened from outside the library (Files, a chat, a madeiratouchlab://setup link),
 /// waiting for the library to ask which game gets it.
 final class GameSetupInbox: ObservableObject {
     static let shared = GameSetupInbox()
@@ -377,11 +377,11 @@ final class GameSetupInbox: ObservableObject {
     @Published var pending: Pending?
     @Published var error: String?
 
-    /// True when the URL was a setup (a file or a madeira://setup link).
+    /// True when the URL was a setup (a file or a madeiratouchlab://setup link).
     @discardableResult
     func handle(_ url: URL) -> Bool {
         let isFile = url.isFileURL && url.pathExtension.lowercased() == GameSetup.fileExtension
-        let isLink = url.scheme?.lowercased() == "madeira" && url.host?.lowercased() == "setup"
+        let isLink = url.scheme?.lowercased() == "madeiratouchlab" && url.host?.lowercased() == "setup"
         guard isFile || isLink else { return false }
         do {
             let setup = try (isFile ? GameSetup.read(file: url) : GameSetup(text: url.absoluteString))

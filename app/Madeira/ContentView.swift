@@ -289,7 +289,10 @@ final class MetalBackedView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard let w = window else { return }   // detach: leave the host be
+        guard let w = window else {
+            tmCancelOnDetach()
+            return   // Leave the window-hosted renderer alone.
+        }
         MetalBackedView.keyboardTarget = self  // keyboard button targets the live view
         // SwiftUI ancestors attach gesture recognizers that can delay or
         // cancel raw touch delivery (double-tap timing is exactly what
@@ -369,11 +372,19 @@ final class MetalBackedView: UIView {
     // The drawn cursor jumps to the finger at once; nothing is posted until
     // the gesture resolves, so a multi-finger tap never leaves a stray click.
     // ==================================================================
-    private var tmDownPoints: [ObjectIdentifier: CGPoint] = [:]
+    private var tmDownPoints: [UITouch: CGPoint] = [:]
+    // Keep ownership across callbacks, including when UIKit supplies no UIEvent.
+    // Down points remain until the final lift for multi-finger click midpoints.
+    private var tmLiveTouches: Set<UITouch> = []
     private var tmGestureDownPoint = CGPoint.zero
     private var tmPeak = 0
     private var tmResolved = false
     private var tmDragTouch: UITouch?
+    private var tmLookCandidate: UITouch?
+    private var tmLookActive = false
+    private var tmLookPoint = CGPoint.zero
+    private var tmLookCarry = CGPoint.zero
+    private var tmLastDragGuestPoint: (Int32, Int32)?
     private var tmSlopBroken = false
     private var tmGeneration = 0
     private var tmTwoFingerLastY: CGFloat = 0
@@ -384,16 +395,35 @@ final class MetalBackedView: UIView {
 
     private var touchPointerMode: Bool { InputSettings.shared.touchMode }
 
+    // A settings change shouldn't route the end of a touch-mode drag into
+    // the trackpad path: only the touch path knows which button to release.
+    private var routeThroughTouchMode: Bool { touchPointerMode || !tmLiveTouches.isEmpty }
+
     private func tmResetGesture() {
         tmDownPoints.removeAll()
+        tmLiveTouches.removeAll()
         tmGestureDownPoint = .zero
         tmPeak = 0
         tmResolved = false
         tmDragTouch = nil
+        tmLookCandidate = nil
+        tmLookActive = false
+        tmLookPoint = .zero
+        tmLookCarry = .zero
+        tmLastDragGuestPoint = nil
         tmSlopBroken = false
         tmGeneration += 1
         tmTwoFingerLastY = 0
         tmScrollAccum = 0
+    }
+
+    private func tmCancelOnDetach() {
+        guard !tmLiveTouches.isEmpty else { return }
+        // The view no longer has a window for coordinate conversion.
+        // Release at the last valid guest position instead of remapping.
+        let last = tmLastDragGuestPoint
+        tmResetGesture()   // Invalidates any pending hold timer as well.
+        if let (x, y) = last { postSurfaceTouchUp(x, y) }
     }
 
     /// Midpoint of every finger's down point this gesture.
@@ -409,6 +439,7 @@ final class MetalBackedView: UIView {
         tmResolved = true
         tmDragTouch = t
         let (x, y) = mapPoint(tmGestureDownPoint)
+        tmLastDragGuestPoint = (x, y)
         postSurfaceTouchDown(x, y)
     }
 
@@ -422,15 +453,30 @@ final class MetalBackedView: UIView {
 
     private func touchModeBegan(_ touches: Set<UITouch>) {
         guard !tmResolved else { return }   // a finger joining mid-drag changes nothing
-        for t in touches where tmDownPoints[ObjectIdentifier(t)] == nil {
-            tmDownPoints[ObjectIdentifier(t)] = t.location(in: self)
+        let visibleGame = gameRect().intersection(bounds)
+        var admitted: UITouch?
+        for t in touches where tmDownPoints[t] == nil {
+            let point = t.location(in: self)
+            // Direct sessions can have letterbox bars outside the rendered game.
+            // Starting there must not become a click on the clamped guest edge.
+            guard desktopMode || visibleGame.contains(point) else { continue }
+            tmDownPoints[t] = point
+            tmLiveTouches.insert(t)
+            admitted = t
         }
+        guard let t = admitted else { return }
         tmPeak = max(tmPeak, tmDownPoints.count)
-        if tmDownPoints.count == 1, let t = touches.first {
+        if tmDownPoints.count == 1 {
             tmGestureDownPoint = t.location(in: self)
             let (x, y) = mapPoint(tmGestureDownPoint)
             winios_cursor_move(x, y)
             tmGeneration += 1
+            let rightHalf = desktopMode ? bounds.midX : visibleGame.midX
+            if t.type == .direct, LibraryModel.shared.activeUsesNeonDockControls,
+               tmGestureDownPoint.x >= rightHalf {
+                tmLookCandidate = t
+                return   // In the look zone, holding still is not a mouse drag.
+            }
             let gen = tmGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.tmHoldDelay) { [weak self, weak t] in
                 guard let self, let t, self.tmGeneration == gen, !self.tmResolved,
@@ -439,12 +485,40 @@ final class MetalBackedView: UIView {
             }
         } else {
             // A second or third finger: only a multi-finger tap is possible now.
+            tmLookCandidate = nil
             tmGeneration += 1
         }
     }
 
+    // UIEvent can contain fingers on other views (for example the gamepad).
+    // Only the fingers already admitted to this surface own this gesture.
+    private func tmActiveTouches(_ event: UIEvent?) -> [UITouch] {
+        activeTouches(event).filter { tmLiveTouches.contains($0) }
+    }
+
+    private func tmHandleLook(_ t: UITouch, point: CGPoint, start: CGPoint) -> Bool {
+        guard t === tmLookCandidate else { return false }
+        if !tmLookActive {
+            guard hypot(point.x - start.x, point.y - start.y) > Self.tmSlop else { return true }
+            tmLookActive = true
+            tmResolved = true
+            tmLookPoint = point  // Consume the dead zone without a camera jump.
+            return true
+        }
+        let gain = CGFloat(InputSettings.shared.sensRel)
+        tmLookCarry.x += (point.x - tmLookPoint.x) * gain
+        tmLookCarry.y += (point.y - tmLookPoint.y) * gain
+        tmLookPoint = point
+        let dx = Int32(min(30000, max(-30000, tmLookCarry.x)))
+        let dy = Int32(min(30000, max(-30000, tmLookCarry.y)))
+        tmLookCarry.x -= CGFloat(dx)
+        tmLookCarry.y -= CGFloat(dy)
+        if dx != 0 || dy != 0 { postSurfacePointer(dx, dy, F_MOVE) }
+        return true
+    }
+
     private func touchModeMoved(_ touches: Set<UITouch>, _ event: UIEvent?) {
-        let active = activeTouches(event)
+        let active = tmActiveTouches(event)
         if !tmResolved, tmDownPoints.count == 2, active.count == 2 {
             let avg = avgPoint(active)
             if tmTwoFingerLastY == 0 { tmTwoFingerLastY = avg.y }
@@ -460,11 +534,13 @@ final class MetalBackedView: UIView {
             return
         }
         for t in touches {
-            guard let down = tmDownPoints[ObjectIdentifier(t)] else { continue }
+            guard tmLiveTouches.contains(t), let down = tmDownPoints[t] else { continue }
             let p = t.location(in: self)
+            if tmHandleLook(t, point: p, start: down) { continue }
             if tmResolved {
                 guard t === tmDragTouch else { continue }
                 let (x, y) = mapPoint(p)
+                tmLastDragGuestPoint = (x, y)
                 postSurfaceTouchMove(x, y)
                 continue
             }
@@ -476,28 +552,47 @@ final class MetalBackedView: UIView {
                 tmSlopBroken = true
                 tmCommitDrag(t)                  // button down at the ORIGINAL point
                 let (x, y) = mapPoint(p)
+                tmLastDragGuestPoint = (x, y)
                 postSurfaceTouchMove(x, y)
             }
         }
     }
 
-    private func touchModeEnded(_ touches: Set<UITouch>, _ event: UIEvent?) {
-        if tmResolved, let d = tmDragTouch, touches.contains(d) {
+    private func touchModeEnded(_ touches: Set<UITouch>) {
+        let ended = tmLiveTouches.intersection(touches)
+        guard !ended.isEmpty else { return }
+        if tmLookActive, let look = tmLookCandidate, ended.contains(look) {
+            tmResetGesture()    // A swipe must not emit a click on release.
+            return
+        }
+        if tmResolved, let d = tmDragTouch, ended.contains(d) {
             let (x, y) = mapPoint(d.location(in: self))
             postSurfaceTouchUp(x, y)
             tmResetGesture()
             return
         }
         guard !tmResolved else { return }
-        guard activeTouches(event).isEmpty else { return }   // wait for every finger
+        // UIKit can coalesce the last movement into the lift. Don't click the
+        // original object if the finger had already moved away at that point.
+        for t in ended {
+            guard let down = tmDownPoints[t] else { continue }
+            let p = t.location(in: self)
+            if hypot(p.x - down.x, p.y - down.y) > Self.tmSlop { tmSlopBroken = true }
+        }
+        tmLiveTouches.subtract(ended)
+        guard tmLiveTouches.isEmpty else { return }
         let peak = tmPeak, mid = tmMidpoint(), brokeSlop = tmSlopBroken
         tmResetGesture()
         guard !brokeSlop else { return }
         switch peak {
         case 1:
             let (x, y) = mapPoint(mid)
-            postSurfaceTouchDown(x, y)
-            postSurfaceTouchUp(x, y)
+            if HardwareInput.shared.hardwareOwnsRelativeMotion {
+                postSurfaceTouchDown(x, y)
+                postSurfaceTouchUp(x, y)
+            } else {
+                _ = winios_post_touch_tap(x, y)
+            }
         case 2: tmAbsoluteClick(down: F_RDOWN, up: F_RUP, at: mid)
         case 3: tmAbsoluteClick(down: F_MDOWN, up: F_MUP, at: mid)
         default: break
@@ -505,6 +600,11 @@ final class MetalBackedView: UIView {
     }
 
     private func touchModeCancelled(_ touches: Set<UITouch>) {
+        guard !tmLiveTouches.isDisjoint(with: touches) else { return }
+        if tmLookActive, let look = tmLookCandidate, touches.contains(look) {
+            tmResetGesture()
+            return
+        }
         if tmResolved, let d = tmDragTouch, touches.contains(d) {
             let (x, y) = mapPoint(d.location(in: self))
             postSurfaceTouchUp(x, y)   // never leave the button held
@@ -612,7 +712,7 @@ final class MetalBackedView: UIView {
     private func tmgFilter(_ touches: Set<UITouch>, _ phase: UITouch.Phase) -> Set<UITouch>? {
         if phase == .began {
             _ = TouchMouseGate.mode   // logs the mode once
-            guard TouchMouseGate.suppressing(touchpad: touchPointerMode, desktop: desktopMode) else { return touches }
+            guard TouchMouseGate.suppressing(touchpad: routeThroughTouchMode, desktop: desktopMode) else { return touches }
             let direct = touches.filter { $0.type == .direct }
             guard !direct.isEmpty else { return touches }
             for t in direct { tmgSwallowed.insert(ObjectIdentifier(t)) }
@@ -632,7 +732,7 @@ final class MetalBackedView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
         guard let touches = tmgFilter(touches, .began) else { return }
-        if touchPointerMode { touchModeBegan(touches); return }
+        if routeThroughTouchMode { touchModeBegan(touches); return }
         guard desktopMode else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
@@ -679,7 +779,7 @@ final class MetalBackedView: UIView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .moved) { return }
         guard let touches = tmgFilter(touches, .moved) else { return }
-        if touchPointerMode { touchModeMoved(touches, event); return }
+        if routeThroughTouchMode { touchModeMoved(touches, event); return }
         guard desktopMode else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
@@ -761,7 +861,7 @@ final class MetalBackedView: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .ended) { return }
         guard let touches = tmgFilter(touches, .ended) else { return }
-        if touchPointerMode { touchModeEnded(touches, event); return }
+        if routeThroughTouchMode { touchModeEnded(touches); return }
         guard desktopMode else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
@@ -805,7 +905,7 @@ final class MetalBackedView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if HardwareInput.shared.interceptTouches(touches, event, .cancelled) { return }
         guard let touches = tmgFilter(touches, .cancelled) else { return }
-        if touchPointerMode { touchModeCancelled(touches); return }
+        if routeThroughTouchMode { touchModeCancelled(touches); return }
         guard desktopMode else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
@@ -1397,7 +1497,7 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: SteamSignIn.didChange)) { _ in
                 if !SteamSignIn.isSignedIn { MadeiraDock.cleanup() }
             }
-            // A Home Screen shortcut (madeira://play?exe=...) starts its library entry,
+            // A Home Screen shortcut (madeiratouchlab://play?exe=...) starts its library entry,
             // now or, from a cold start, once the library is up.
             .onReceive(ShortcutRouter.shared.$pendingExe) { _ in launchPendingShortcut() }
             .onChange(of: library.enabled) { _, _ in launchPendingShortcut() }
@@ -4106,6 +4206,12 @@ struct TouchControl: Codable, Identifiable, Equatable {
     var padBinding: String?
     /// Locked in place: the editor selects it but will not move or resize it.
     var locked: Bool?
+    /// Friendly name for the optional confirm key in a game layout.
+    var confirmLabel: String?
+    var displayLabel: String {
+        if action == .key(0x0D), let confirmLabel { return confirmLabel }
+        return action.label
+    }
 }
 
 final class TouchControlsModel: ObservableObject {
@@ -4685,8 +4791,8 @@ struct TouchControlButton: View {
             } else {
                 // The label is the glass's content (see glassFace), so it is drawn
                 // on top of the glass rather than blurred underneath it.
-                Text(control.action.label)
-                    .font(.system(size: diameter * (control.action.label.count > 2 ? 0.22 : 0.34),
+                Text(control.displayLabel)
+                    .font(.system(size: diameter * (control.displayLabel.count > 2 ? 0.22 : 0.34),
                                   weight: .medium))
                     .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.85))
                     .frame(width: size.width, height: size.height)
@@ -4729,7 +4835,12 @@ struct TouchControlButton: View {
                 }
             }
         }
-        .onDisappear { if control.action.isPad { padVector = .zero; isDown = false } }
+        .onDisappear {
+            if let keys = control.action.stickKeys { applyStick(-1, keys) }
+            else if isDown, !control.action.isPad { press(false) }
+            padVector = .zero
+            isDown = false
+        }
         .onChange(of: m.editing) { _, _ in if control.action.isPad { padVector = .zero; isDown = false } }
         .onChange(of: screen) { _, _ in if control.action.isPad { padVector = .zero; isDown = false } }
         .onChange(of: control.action) { old, new in

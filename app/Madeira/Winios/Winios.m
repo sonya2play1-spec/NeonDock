@@ -943,6 +943,33 @@ void winios_post_touch_down(int x, int y) {
     winios_game_cursor_touch(x, y);
 }
 
+/* A standalone touch-mode click is a single transaction. Move first, so
+ * cursor/hover and button messages refer to the same target. If the queue
+ * is full, never post only half a click and leave the button held. */
+int winios_post_touch_tap(int x, int y) {
+    const unsigned int flags[] = {
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+        MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE,
+        MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE,
+    };
+    int accepted = 0;
+    pthread_mutex_lock(&g_input_q.lock);
+    unsigned int head = g_input_q.head;
+    unsigned int available = (g_input_q.tail + WINIOS_RING_SIZE - head - 1) % WINIOS_RING_SIZE;
+    if (available >= sizeof(flags) / sizeof(flags[0])) {
+        for (unsigned int i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+            g_input_q.buf[head] = (winios_input_event_t){WINIOS_EV_MOUSE, x, y, flags[i], 0};
+            head = (head + 1) % WINIOS_RING_SIZE;
+        }
+        g_input_q.head = head;
+        accepted = 1;
+    }
+    pthread_mutex_unlock(&g_input_q.lock);
+    if (accepted) winios_game_cursor_touch(x, y);
+    fprintf(stderr, "[winios] touch_tap x=%d y=%d queued=%d\n", x, y, accepted);
+    return accepted;
+}
+
 void winios_post_touch_move(int x, int y) {
     static unsigned cnt;
     if ((cnt++ % 30) == 0) {

@@ -38,6 +38,19 @@ jobs:
           python3 tests/host/check-runtime-components.py
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
+      - name: Check direct touch tap queue
+        run: |
+          python3 tests/host/check-touch-tap-queue.py
+          python3 tests/host/check-touch-gesture.py
+      - name: Check separate app identity and touch geometry
+        run: |
+          python3 tests/host/check-touch-lab-identity.py
+          python3 tests/host/check-neondock-menu.py
+          python3 tests/host/check-neondock-github.py
+          python3 tests/host/check-neondock-pukey-controls.py
+          python3 tests/host/check-neondock-private-stage.py
+          python3 tests/host/check-pointer-geometry.py
+          python3 tests/host/check-touch-gamepad.py
       - name: Check Steam connection recovery
         if: hashFiles('tests/host/check-steam-cm-transport.py') != ''
         run: python3 tests/host/check-steam-cm-transport.py

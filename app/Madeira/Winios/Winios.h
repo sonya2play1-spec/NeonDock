@@ -36,6 +36,7 @@ void winios_drv_register(void);
  * inside winios_pProcessEvents. (x, y) are in the live guest screen's
  * pixels. Swift maps view points through the current display layout. */
 void winios_post_touch_down(int x, int y);
+int winios_post_touch_tap(int x, int y);
 void winios_post_touch_move(int x, int y);
 void winios_post_touch_up(int x, int y);
 

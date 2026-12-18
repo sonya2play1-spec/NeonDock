@@ -44,6 +44,13 @@ xcodebuild \
 [[ -d "$APP" ]] || { echo "ERROR: xcodebuild succeeded but Madeira.app is missing" >&2; exit 1; }
 
 python3 "$ROOT/tools/build/runtime-components.py" bundle "$APP"
+if [[ -n "${NEONDOCK_PRIVATE_GAME_DIR:-}" ]]; then
+  python3 "$ROOT/tools/build/stage-neondock-private.py" "$NEONDOCK_PRIVATE_GAME_DIR" "$APP"
+fi
+
+if [[ -n "${NEONDOCK_PRIVATE_ART_DIR:-}" ]]; then
+  python3 "$ROOT/tools/build/stage-neondock-private.py" --artwork "$NEONDOCK_PRIVATE_ART_DIR" "$APP"
+fi
 
 # Preserve Madeira's requested JIT/debug entitlements in the IPA. SideStore will
 # replace this ad-hoc signature with the user's development signature while
