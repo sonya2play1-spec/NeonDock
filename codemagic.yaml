@@ -59,6 +59,14 @@ workflows:
           xcrun lipo -verify_arch arm64 toolchains/llvm-ios-build/lib/libLLVMCore.a
           printf 'Verified restored LLVM cache: %s\n' "$key"
       - name: Build and verify source-only IPA
-        script: HOMEBREW_NO_AUTO_UPDATE=1 NEONDOCK_USE_RESTORED_LLVM=1 bash tools/build/codemagic-neondock.sh build
+        script: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          if ! python3 -c 'import ssl' >/dev/null 2>&1; then
+            brew install python@3.12
+            export PATH="$(brew --prefix python@3.12)/libexec/bin:$PATH"
+          fi
+          python3 -c 'import ssl,sys; print(sys.executable, ssl.OPENSSL_VERSION)'
+          NEONDOCK_USE_RESTORED_LLVM=1 bash tools/build/codemagic-neondock.sh build
     artifacts:
       - dist/NeonDock-test.ipa
