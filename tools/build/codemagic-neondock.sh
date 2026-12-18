@@ -11,7 +11,7 @@ done
 test -z "$(git ls-files -- '*.rar' '*.ipa' '*.zip' | grep -Ei 'pukey|neondock' || true)" ||
   fail 'private archive tracked in this checkout'
 [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]] || fail 'an Apple Silicon Mac is required'
-for cmd in xcodebuild xcrun brew python3 rustup; do
+for cmd in xcodebuild xcrun brew python3; do
   command -v "$cmd" >/dev/null || fail "missing tool: $cmd"
 done
 version="$(xcodebuild -version)"
@@ -19,6 +19,18 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
 [[ "$version" == 'Xcode 27.'* && "$sdk" == 27.* ]] ||
   fail "Xcode 27 and iOS SDK 27 required, got $version / $sdk"
 printf '%s\niOS SDK: %s\n' "$version" "$sdk"
+
+# Codemagic's Xcode image may not include rustup. Keep this local to the job.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if ! command -v rustup >/dev/null; then
+  installer="$(mktemp "${TMPDIR:-/tmp}/neondock-rustup.XXXXXX")"
+  trap 'rm -f "$installer"' EXIT
+  curl --proto '=https' --tlsv1.2 -fsSL --retry 2 https://sh.rustup.rs -o "$installer"
+  sh "$installer" -y --profile minimal --default-toolchain stable --no-modify-path
+  rm -f "$installer"
+  trap - EXIT
+fi
+rustup --version
 
 if [[ "$1" == preflight ]]; then
   for name in build-inputs ci-component-keys ffmpeg-source-reuse ci-llvm-cache \
