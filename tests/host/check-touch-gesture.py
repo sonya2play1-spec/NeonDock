@@ -20,9 +20,18 @@ for operation in ("Began", "Moved", "Ended", "Cancelled"):
 harness = '''
 import Foundation
 
+// The host harness deliberately defines its own coordinates. macOS Foundation
+// need not expose UIKit/CoreGraphics conveniences such as CGPoint.zero.
+struct HostPoint {
+    var x: CGFloat
+    var y: CGFloat
+    static let zero = HostPoint(x: 0, y: 0)
+}
+typealias CGPoint = HostPoint
+
 class UITouch: NSObject {
     var point: CGPoint
-    init(_ x: Int, _ y: Int) { self.point = CGPoint(x: x, y: y) }
+    init(_ x: Int, _ y: Int) { self.point = CGPoint(x: CGFloat(x), y: CGFloat(y)) }
     func location(in _: Surface) -> CGPoint { point }
 }
 
