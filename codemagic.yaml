@@ -22,3 +22,57 @@ workflows:
         script: bash tools/build/codemagic-neondock.sh build
     artifacts:
       - dist/NeonDock-test.ipa
+
+  neondock-staged-v1:
+    name: NeonDock - stage 1 LLVM on free M2
+    instance_type: mac_mini_m2
+    max_build_duration: 65
+    environment:
+      xcode: '27.3'
+    cache:
+      cache_paths:
+        - $HOME/.neondock-stage-v1
+    scripts:
+      - name: Verify source-only build inputs
+        script: bash tools/build/codemagic-neondock.sh preflight
+      - name: Compile and validate iOS LLVM libraries
+        script: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install cmake ninja bison llvm
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix llvm)/bin:$PATH"
+          cache="$HOME/.neondock-stage-v1"
+          mkdir -p "$cache"
+          cd "$CM_BUILD_DIR"
+          key="$({
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            clang --version
+            cmake --version
+            sw_vers -buildVersion
+            shasum -a 256 tools/build/build-llvm-ios.sh
+          } | shasum -a 256 | cut -d ' ' -f 1)"
+          if [[ -s "$cache/$key/llvm-ios.tar.gz" ]]; then
+            (cd "$cache/$key" && shasum -a 256 -c archive.sha256 && tar -tzf llvm-ios.tar.gz >/dev/null)
+            printf 'Verified restored LLVM cache: %s\n' "$key"
+            exit 0
+          fi
+          bash tools/build/build-llvm-ios.sh
+          ios=toolchains/llvm-ios-build
+          test -s "$ios/lib/libLLVMCore.a"
+          test -s "$ios/lib/libLLVMSupport.a"
+          test -s "$ios/include/llvm/Config/llvm-config.h"
+          test -s toolchains/llvm-project/llvm/include/llvm/IR/Module.h
+          (cd "$ios" && shasum -a 256 -c .madeira-cache.sha256)
+          xcrun lipo -verify_arch arm64 "$ios/lib/libLLVMCore.a"
+          scratch="$(mktemp -d "$cache/.stage.XXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          tar -czf "$scratch/llvm-ios.tar.gz" \
+            "$ios"/lib/libLLVM*.a "$ios/.madeira-cache.sha256" "$ios/include" \
+            toolchains/llvm-project/llvm/include
+          bytes="$(stat -f %z "$scratch/llvm-ios.tar.gz")"
+          [[ "$bytes" -lt 2500000000 ]] || { echo "LLVM archive exceeds cache budget: $bytes"; exit 1; }
+          (cd "$scratch" && tar -tzf llvm-ios.tar.gz >/dev/null && shasum -a 256 llvm-ios.tar.gz >archive.sha256)
+          test ! -e "$cache/$key"
+          mv "$scratch" "$cache/$key"
+          printf 'Verified LLVM archive: %s bytes, cache key %s\n' "$bytes" "$key"
