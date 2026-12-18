@@ -1,0 +1,24 @@
+# Manual, source-only workflows. Do not configure publishing or private assets.
+workflows:
+  neondock-preflight:
+    name: NeonDock - verify Xcode and run build checks
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: '27.3'
+    scripts:
+      - name: Check prerequisites and source tree
+        script: bash tools/build/codemagic-neondock.sh preflight
+  neondock-ipa:
+    name: NeonDock - build unsigned-for-distribution test IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: '27.3'
+    scripts:
+      - name: Check prerequisites and source tree
+        script: bash tools/build/codemagic-neondock.sh preflight
+      - name: Build and verify IPA
+        script: bash tools/build/codemagic-neondock.sh build
+    artifacts:
+      - dist/NeonDock-test.ipa
