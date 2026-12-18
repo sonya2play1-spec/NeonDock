@@ -47,7 +47,20 @@ log "Building Wine unix libraries"
 "$ROOT/build/ntdll-unix/build.sh"
 "$ROOT/build/win32u-unix/build.sh"
 
-"$ROOT/tools/build/build-llvm-ios.sh"
+if [[ "${NEONDOCK_USE_RESTORED_LLVM:-0}" == 1 ]]; then
+  ios="$ROOT/toolchains/llvm-ios-build"
+  [[ -s "$ios/lib/libLLVMCore.a" && -s "$ios/lib/libLLVMSupport.a" &&
+     -s "$ios/include/llvm/Config/llvm-config.h" &&
+     -s "$ROOT/toolchains/llvm-project/llvm/include/llvm/IR/Module.h" ]] ||
+    die "Restored iOS LLVM is incomplete."
+  (cd "$ios" && shasum -a 256 -c .madeira-cache.sha256) ||
+    die "Restored iOS LLVM failed archive verification."
+  xcrun lipo -verify_arch arm64 "$ios/lib/libLLVMCore.a" ||
+    die "Restored iOS LLVM has the wrong architecture."
+  log "Using verified iOS LLVM from the preceding Codemagic stage"
+else
+  "$ROOT/tools/build/build-llvm-ios.sh"
+fi
 # Xcode 26 installs the Metal compiler separately; returns at once when present.
 xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1 || true
 "$ROOT/tools/build/build-shader-headers.sh"
