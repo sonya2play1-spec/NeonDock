@@ -1761,8 +1761,14 @@ final class LibraryModel: ObservableObject {
             if ControlPresetsModel.enabled {
                 controls.layoutID = ControlPresetsModel.shared.store.resolvedID(entry.controlLayout)
             }
+        } else if entry.touchControls, let id = entry.controlLayout,
+                  ControlPresetsModel.enabled, ControlPresetStore.isBuiltIn(id) {
+            ControlPresetsModel.shared.load(id, screen: ControlPresetsModel.currentScreen(), reason: "library-layout")
         }
         controls.visible = entry.touchControls
+        if controls.visible {
+            ControlPresetsModel.shared.populateXboxIfEmpty(reason: "library-touch-enabled")
+        }
         controls.sizeScale = min(max(entry.controlSize ?? 1, 0.5), 2)
         controllerBinds = GamepadInput.keyboardMouseAvailable ? (entry.controllerBinds ?? [:]) : [:]
         padMouseVertical = GamepadInput.keyboardMouseAvailable ? (entry.padMouseVertical ?? 1) : 1
@@ -6281,7 +6287,16 @@ struct LibraryHUD: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack { Label("Session", systemImage: "gamecontroller.fill").font(.title2.bold()); Spacer(); Button("Done") { model.menu = false }.buttonStyle(.bordered) }
                 // The controls come first, the easiest to reach; the overlay settings last.
-                Toggle("Touch controls", isOn: $controls.visible)
+                Toggle("Touch controls", isOn: Binding(
+                    get: { controls.visible },
+                    set: { on in
+                        controls.visible = on
+                        if on && !model.activeUsesNeonDockControls {
+                            ControlPresetsModel.shared.populateXboxIfEmpty(reason: "session-touch-enabled")
+                        }
+                        model.saveCurrentProfile()
+                    }
+                ))
                 if model.activeUsesNeonDockControls {
                     HStack {
                         Button("Назад", systemImage: "arrow.uturn.backward") { sendPUKEYMenuKey(0x09) }
