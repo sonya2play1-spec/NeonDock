@@ -107,6 +107,8 @@ final class DirectCursorOverlay {
     OVERLAY
 }
 var compositorCalls = 0
+var gameDialogVisible = false
+func winios_has_game_dialog() -> Int32 { gameDialogVisible ? 1 : 0 }
 var clientRect: CGRect?
 func winios_game_client_rect(_ x: inout Int32, _ y: inout Int32, _ w: inout Int32, _ h: inout Int32) -> Int32 {
     if CommandLine.arguments.contains("monitor") { return 0 }
@@ -201,6 +203,13 @@ expect(point(CGPoint(x: 100, y: 200)), (60, 120), "desktop compositor coordinate
 expect((Int32(MetalBackedView.cursor.x), Int32(MetalBackedView.cursor.y)), (60, 120), "desktop trackpad synced")
 assert(compositorCalls == 2)  // one hardware move, one touch comparison
 assert(input.desktopCursorSynced)
+// A startup dialog in game mode must use the same compositor geometry.
+view.desktopMode = false
+gameDialogVisible = true
+expect(view.mapPoint(CGPoint(x: 100, y: 200)), (60, 120), "game dialog compositor coordinates")
+assert(compositorCalls == 3)
+gameDialogVisible = false
+view.desktopMode = true
 clientRect = nil
 // Relative HID counts retain their units and direction. They are not view
 // points and must not be multiplied by the drawable, screen or Retina scale.
