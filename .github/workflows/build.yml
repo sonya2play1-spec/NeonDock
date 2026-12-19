@@ -48,6 +48,7 @@ jobs:
           python3 tests/host/check-neondock-menu.py
           python3 tests/host/check-neondock-github.py
           python3 tests/host/check-neondock-pukey-controls.py
+          python3 tests/host/check-neondock-launch.py
           python3 tests/host/check-neondock-private-stage.py
           python3 tests/host/check-pointer-geometry.py
           python3 tests/host/check-touch-gamepad.py

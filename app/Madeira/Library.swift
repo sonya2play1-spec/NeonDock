@@ -554,6 +554,14 @@ struct LibraryEntry: Codable, Identifiable {
     /// What a launch starts, relative to drive_c: "The game"'s program inside the
     /// install folder, else `relativePath`.
     var launchRelativePath: String {
+        // Keep the installed entry (and its saved preferences) keyed to the
+        // shipping executable, but start the privately bundled copy through
+        // the game's own bootstrapper in its original installation folder.
+        if relativePath == NeonDockPrivateGame.relativePath,
+           NeonDockPrivateGame.source != nil, desktop != true,
+           steamAppID == nil, epicAppName == nil, gogProductID == nil {
+            return NeonDockPrivateGame.bootstrapRelativePath
+        }
         if let app = epicAppName, epicAntiCheatOff != false, let program = Self.epicAntiCheatOffProgram[app] {
             // The program next to the one Epic names (Rocket League: Launcher.exe -> RocketLeague.exe).
             let folder = relativePath.split(separator: "/").dropLast().joined(separator: "/")
@@ -3318,10 +3326,14 @@ private enum NeonDockPrivateGame {
     static let directory = "NeonDock-PUKEY-1.0.2"
     static let executable = "PUKEY_GODDESS_SHOT_TRICK/Binaries/Win64/PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe"
     static let relativePath = directory + "/" + executable
+    static let bootstrap = "PUKEY_GODDESS_SHOT_TRICK.exe"
+    static let bootstrapRelativePath = directory + "/" + bootstrap
 
     static var source: URL? {
         let url = Bundle.main.bundleURL.appendingPathComponent("NeonDockPrivateGame", isDirectory: true)
-        return FileManager.default.fileExists(atPath: url.appendingPathComponent(executable).path) ? url : nil
+        let fm = FileManager.default
+        return fm.fileExists(atPath: url.appendingPathComponent(executable).path)
+            && fm.fileExists(atPath: url.appendingPathComponent(bootstrap).path) ? url : nil
     }
 
     /// The Wine drive is writable; the installed iOS bundle is not.
