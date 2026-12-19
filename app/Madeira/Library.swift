@@ -5,6 +5,7 @@ import Darwin
 import ImageIO
 import Combine
 import Metal
+import CryptoKit
 
 /// A text that is built in code (a note, a picker title, a status or an error) in the
 /// device's language, from Localizable.xcstrings; English when the catalog lacks it.
@@ -557,6 +558,13 @@ struct LibraryEntry: Codable, Identifiable {
         relativePath == NeonDockPrivateGame.relativePath
             && NeonDockPrivateGame.source != nil && desktop != true
             && steamAppID == nil && epicAppName == nil && gogProductID == nil && eaOfferID == nil
+    }
+
+
+    /// The catalog's owned executable is the only program with this preflight.
+    var neonDockARM64PrerequisiteBatch: String? {
+        guard usesNeonDockLauncher else { return nil }
+        return NeonDockPrivateGame.arm64PrerequisiteBatch
     }
 
     var launchRelativePath: String {
@@ -3335,6 +3343,35 @@ private enum NeonDockPrivateGame {
     static let relativePath = directory + "/" + executable
     static let bootstrap = "PUKEY_GODDESS_SHOT_TRICK.exe"
     static let bootstrapRelativePath = directory + "/" + bootstrap
+
+    private static let arm64Installer = "Engine/Extras/Redist/en-us/vc_redist.arm64.exe"
+    private static let arm64InstallerSHA256 = "ebc1b8dc6731b2c7e791dd619aba19d5554b9e678364f3c2a35f125baafc0f54"
+
+    /// Run the original game's verified redistributable in its own Wine prefix.
+    /// Do not fake the registry or skip the bootstrapper's prerequisite check.
+    static var arm64PrerequisiteBatch: String? {
+        let path = "C:\\" + (directory + "/" + arm64Installer).replacingOccurrences(of: "/", with: "\\")
+        guard let installer = LibraryEntry.hostURL(ofWindowsPath: path) else { return nil }
+        let resolved = installer.resolvingSymlinksInPath()
+        let root = LibraryEntry.hostDrive.resolvingSymlinksInPath().appendingPathComponent(directory).path
+        guard resolved.path.hasPrefix(root + "/"),
+              let facts = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              facts.isRegularFile == true, facts.fileSize == 11_751_688,
+              let data = try? Data(contentsOf: resolved, options: .mappedIfSafe),
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == arm64InstallerSHA256
+        else { return nil }
+        // Keep the exit status even when Wine's installer can't complete. A failed
+        // or restart-required run does not leave a success marker.
+        return [
+            #"if exist "C:\neondock-vc-arm64-ebc1b8dc.ok" goto neondock_arm64_done"#,
+            #">"C:\neondock-vc-arm64-status.txt" echo Starting bundled Visual C++ ARM64 installer"#,
+            #"start "" /wait "\#(path)" /install /quiet /norestart /log "C:\neondock-vc-arm64-install.log""#,
+            #"set "NEONDOCK_VC_EXIT=%ERRORLEVEL%""#,
+            #">>"C:\neondock-vc-arm64-status.txt" echo Installer exit: %NEONDOCK_VC_EXIT%"#,
+            #"if "%NEONDOCK_VC_EXIT%"=="0" >"C:\neondock-vc-arm64-ebc1b8dc.ok" echo Installed"#,
+            ":neondock_arm64_done",
+        ].joined(separator: "\r\n")
+    }
 
     static var source: URL? {
         let url = Bundle.main.bundleURL.appendingPathComponent("NeonDockPrivateGame", isDirectory: true)

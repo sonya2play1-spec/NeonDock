@@ -2710,8 +2710,12 @@ struct ContentView: View {
         // inherited provider state before passing the local program to Wine.
         EALibrary.clearEnvironment()
         LibraryEntry.setTransientArguments(nil, for: entry.id)
-        LibraryEntry.setGOGSetup(nil, for: entry.id)
-        LogStore.shared.log("[neondock-launch] validating the bundled game launcher")
+        let arm64Setup = entry.neonDockARM64PrerequisiteBatch
+        // Reuse the existing Windows prelaunch batch mechanism; no storefront runs.
+        LibraryEntry.setGOGSetup(arm64Setup, for: entry.id)
+        LogStore.shared.log(arm64Setup != nil
+            ? "[neondock-launch] verified bundled Visual C++ ARM64; scheduled before game"
+            : "[neondock-launch] bundled Visual C++ ARM64 missing or changed; original launcher retained")
         startWindowsProgram(entry)
     }
 

@@ -42,3 +42,21 @@ assert "winios_has_game_dialog() == 0, tmGestureDownPoint.x >= rightHalf" in beg
 bridge = (root / "app/Madeira/Winios/Winios.m").read_text()
 assert "return g_comp_game && winios_game_dialog_visible();" in bridge
 print("NeonDock: startup dialogs use compositor coordinates and do not enter camera-swipe mode.")
+
+
+setup = lib.split("static var arm64PrerequisiteBatch: String? {", 1)[1].split("static var source:", 1)[0]
+assert 'facts.fileSize == 11_751_688' in setup
+assert 'isRegularFile == true' in setup
+assert 'resolvingSymlinksInPath()' in setup and 'hasPrefix(root + "/")' in setup
+assert 'SHA256.hash(data: data)' in setup and '== arm64InstallerSHA256' in setup
+assert 'Engine/Extras/Redist/en-us/vc_redist.arm64.exe' in bundled
+assert 'guard usesNeonDockLauncher else { return nil }' in classification
+assert 'start "" /wait' in setup and '/install /quiet /norestart /log' in setup
+assert setup.index('start "" /wait') < setup.index('%ERRORLEVEL%') < setup.index('echo Installer exit:')
+assert 'if "%NEONDOCK_VC_EXIT%"=="0"' in setup and 'reg add' not in setup.lower()
+assert 'neondock-vc-arm64-status.txt' in setup
+assert 'setGOGSetup(arm64Setup, for: entry.id)' in catalog
+assert catalog.index('setGOGSetup(arm64Setup') < catalog.index('startWindowsProgram(entry)')
+services = lib.split('var servicesScript: String? {', 1)[1].split('private var launchCommand:', 1)[0]
+assert services.index('[setup]') < services.index('extra.isEmpty ? run')
+print("NeonDock: verified exact bundled ARM64 redistributable, exit logging, and ordering before original launcher.")
