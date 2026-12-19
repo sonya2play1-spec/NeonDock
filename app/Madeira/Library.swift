@@ -3426,7 +3426,7 @@ private struct NeonDockJITBadge: View {
     }
 }
 
-/// Art and hit areas share the same fitted coordinate space, including in Split View.
+/// Artwork and hit targets share a fitted canvas; only the backdrop extends past it.
 private struct NeonDockBoard: View {
     let backdrop: UIImage
     var cover: UIImage? = nil
@@ -3441,7 +3441,9 @@ private struct NeonDockBoard: View {
             let scale = min(geo.size.width / 2420, geo.size.height / 1668)
             let width = 2420 * scale, height = 1668 * scale
             ZStack {
-                Color.black
+                LinearGradient(colors: [Color(red: 0.21, green: 0.04, blue: 0.25),
+                                        Color(red: 0.07, green: 0.03, blue: 0.19)],
+                               startPoint: .top, endPoint: .bottom)
                 ZStack(alignment: .topLeading) {
                     Image(uiImage: backdrop).resizable().accessibilityHidden(true)
                     if let cover {
@@ -3464,6 +3466,7 @@ private struct NeonDockBoard: View {
                 .frame(width: width, height: height)
             }
         }
+        .ignoresSafeArea(.container)
         .overlay(alignment: .topLeading) {
             NeonDockJITBadge().padding(12)
         }
@@ -3551,20 +3554,79 @@ struct LibraryView: View {
                 return nil
             }
     }
+    private var neonDockEntry: LibraryEntry? {
+        guard neonDockArt != nil, !showStockCatalog else { return nil }
+        return NeonDockArtwork.unambiguousEntry(model.entries)
+    }
+
     var body: some View {
-        // The system tab bar: on iOS 26 it is the floating Liquid Glass bar whose
-        // glass selection slides between the tabs and follows a drag. Icons only; the
-        // names stay for VoiceOver.
+        Group {
+            if let art = neonDockArt, let pukey = neonDockEntry {
+                NeonDockBoard(backdrop: art.catalog, cover: art.cover,
+                              target: CGRect(x: 0.05, y: 0.255, width: 0.334, height: 0.455),
+                              label: pukey.title) { selected = pukey }
+                    .overlay(alignment: .topTrailing) {
+                        Button {
+                            showStockCatalog = true
+                            switchTab(to: 0)
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.65), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .accessibilityLabel("Библиотека и настройки Madeira")
+                        .padding(12)
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .statusBarHidden(true)
+                    .modifier(LibrarySheets(model: model, browser: $browser, selected: $selected,
+                                            play: play, jit: jit, neonDockArt: art))
+            } else {
+                standardLibraryTabs
+            }
+        }
+        .alert(jitProblem == nil ? L("Library") : L("Couldn't Enable JIT"),
+               isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+            if let jitProblem { jitConnectionActions(jitProblem, retry: enableJIT) { model.error = nil } }
+            Button("OK", role: .cancel) { model.error = nil }
+        } message: { Text(model.error ?? "") }
+        .modifier(SigningRefreshOffer())
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            neonDockArt = NeonDockArtwork.load()
+            await prepareBundledGame()
+        }
+        .overlay(alignment: .bottom) {
+            if installingBundledGame {
+                ProgressView("Подготовка встроенной игры…")
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 56)
+                    .allowsHitTesting(false)
+            }
+        }
+        .modifier(GameSetupInboxPresenter())
+        .fullScreenCover(isPresented: $onboarding.presented) { OnboardingView() }
+        .onAppear {
+            EndedSessionSurface.install(); EndedSessionSurface.hide(reason: "library-appeared")
+            onboarding.presentIfNeeded()
+            LogStore.shared.log("[library-sections] native-steam=\(SteamOwnedLibrary.enabled ? 1 : 0) sections=\(SteamGamesSection.shown ? 1 : 0) collapse=\(SteamGamesSection.collapsible ? 1 : 0)")
+        }
+        .onAppear { GlassSkin.shared.start() }
+        .onDisappear { GlassSkin.shared.stop() }
+        .onReceive(controller.commands) { command in
+            if neonDockEntry == nil, selected == nil, !browser, !onboarding.presented, command == "tab" {
+                switchTab(to: 1 - tab)
+            }
+        }
+    }
+
+    private var standardLibraryTabs: some View {
         TabView(selection: Binding(get: { tab }, set: { switchTab(to: $0) })) {
-            // The card layouts: the zoomable page or the original one (LibraryGridArm).
             Group {
-                if let art = neonDockArt, !showStockCatalog, search.isEmpty,
-                   let pukey = NeonDockArtwork.unambiguousEntry(model.entries) {
-                    NeonDockBoard(backdrop: art.catalog, cover: art.cover,
-                                  target: CGRect(x: 0.05, y: 0.255, width: 0.334, height: 0.455),
-                                  label: pukey.title) { selected = pukey }
-                        .modifier(LibrarySheets(model: model, browser: $browser, selected: $selected, play: play, jit: jit, neonDockArt: art))
-                } else if LibraryGridArm.zoomable(setting: zoomableGrid, layout: layout) { zoomableLibrary }
+                if LibraryGridArm.zoomable(setting: zoomableGrid, layout: layout) { zoomableLibrary }
                 else { library }
             }
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
@@ -3589,51 +3651,6 @@ struct LibraryView: View {
         .toolbar {
             LibraryLargeTitle()
             if tab == 0 { libraryToolbar } else { settingsToolbar }
-        }
-        // On the tab view, not inside one tab's page: an alert attached to the Library
-        // page cannot present while Settings is showing, so an error raised there (its
-        // Enable JIT, for one) waited until the Library tab came back.
-        .alert(jitProblem == nil ? L("Library") : L("Couldn't Enable JIT"),
-               isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            if let jitProblem { jitConnectionActions(jitProblem, retry: enableJIT) { model.error = nil } }
-            Button("OK", role: .cancel) { model.error = nil }
-        } message: { Text(model.error ?? "") }
-        // Signing that runs out: the refresh, and the offer when it could not run (SigningRefresh.swift).
-        .modifier(SigningRefreshOffer())
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            neonDockArt = NeonDockArtwork.load()
-            await prepareBundledGame()
-        }
-        .overlay(alignment: .bottom) {
-            if installingBundledGame {
-                ProgressView("Подготовка встроенной игры…")
-                    .padding(12)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 56)
-                    .allowsHitTesting(false)
-            }
-        }
-        // A setup opened from Files, a chat or a madeiratouchlab://setup link (GameSetupShare.swift).
-        .modifier(GameSetupInboxPresenter())
-        .fullScreenCover(isPresented: $onboarding.presented) { OnboardingView() }
-        .onAppear {
-            // An ended desktop session's surface never stays over the library.
-            EndedSessionSurface.install(); EndedSessionSurface.hide(reason: "library-appeared")
-            // First-run setup opens once on a new install.
-            onboarding.presentIfNeeded()
-        }
-        .onAppear {
-            LogStore.shared.log("[library-sections] native-steam=\(SteamOwnedLibrary.enabled ? 1 : 0) sections=\(SteamGamesSection.shown ? 1 : 0) collapse=\(SteamGamesSection.collapsible ? 1 : 0)")
-        }
-        // ml1216: a session replaces the library (ContentView), and the skin's run-loop
-        // observer, display link and view walks kept running on the main thread through
-        // the whole game. Stop with the library; it starts again when the library returns
-        // on either tab (start() does nothing while liquid metal is off).
-        .onAppear { GlassSkin.shared.start() }
-        .onDisappear { GlassSkin.shared.stop() }
-        .onReceive(controller.commands) { command in
-            if selected == nil, !browser, !onboarding.presented, command == "tab" { switchTab(to: 1 - tab) }
         }
     }
     @MainActor private func prepareBundledGame() async {
@@ -3662,7 +3679,10 @@ struct LibraryView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if neonDockArt != nil {
-                    Button(showStockCatalog ? "NeonDock" : "Standard Library") { showStockCatalog.toggle() }
+                    Button("NeonDock") {
+                        search = ""
+                        showStockCatalog = false
+                    }
                 }
                 if zoomableGrid {
                     // The new grid is sized by pinching, so the layout menu has no card sizes: one "Cards" entry
@@ -4082,6 +4102,24 @@ private struct LibrarySheets: ViewModifier {
     var play: (LibraryEntry) -> Void
     @ObservedObject var jit: JITCoordinator
     var neonDockArt: NeonDockArtwork? = nil
+
+    private func selection(fullScreen: Bool) -> Binding<LibraryEntry?> {
+        Binding(get: {
+            (neonDockArt != nil) == fullScreen ? selected : nil
+        }, set: { value in
+            if (neonDockArt != nil) == fullScreen { selected = value }
+        })
+    }
+
+    private func details(_ entry: LibraryEntry) -> some View {
+        LibraryDetail(entry: entry, neonDockArt: NeonDockArtwork.isPUKEY(entry) ? neonDockArt : nil, play: { profile in
+            play(profile)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
+            }
+        })
+    }
+
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $browser) {
@@ -4090,16 +4128,11 @@ private struct LibrarySheets: ViewModifier {
                     model.save(entry); browser = false; selected = model.entries.first { $0.id == entry.id } ?? entry
                 } }
             }
-            .sheet(item: $selected) { entry in
-                // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
-                LibraryDetail(entry: entry, neonDockArt: NeonDockArtwork.isPUKEY(entry) ? neonDockArt : nil, play: { profile in
-                    play(profile)
-                    // Not while Play is still enabling JIT: the session's start, an error, or
-                    // JIT setup closes the page then.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-                        if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
-                    }
-                })
+            .sheet(item: selection(fullScreen: false)) { entry in
+                details(entry)
+            }
+            .fullScreenCover(item: selection(fullScreen: true)) { entry in
+                details(entry)
             }
             .onChange(of: model.current) { _, current in if current != nil { selected = nil } }
             .onChange(of: model.error) { _, error in if error != nil { selected = nil } }
@@ -4722,6 +4755,7 @@ struct LibraryDetail: View {
                         }.padding(12)
                     }
                     .foregroundStyle(.white)
+                    .statusBarHidden(true)
                     .alert(L("Game details"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                         Button("OK", role: .cancel) {}
                     } message: { Text(error ?? "") }
