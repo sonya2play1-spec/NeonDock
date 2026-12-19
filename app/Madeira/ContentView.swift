@@ -1424,7 +1424,7 @@ struct ContentView: View {
                     sessionBody
                         .navigationBarHidden(true)
                 } else if library.enabled {
-                    LibraryView(play: launchLibraryEntry, enableJIT: enableJIT,
+                    LibraryView(play: launchCatalogEntry, enableJIT: enableJIT,
                                 startDock: { startDock($0, compactPool: $1) })
                 } else {
                     developerBody
@@ -2661,6 +2661,26 @@ struct ContentView: View {
         library.error = "This shortcut's game is not in the library. Add it to the library, then use the shortcut again."
     }
 
+    /// NeonDock's private catalog owns its local launch policy. The stock
+    /// storefront and cloud setup stays in launchLibraryEntry.
+    private func launchCatalogEntry(_ entry: LibraryEntry) {
+        guard entry.usesNeonDockLauncher else { launchLibraryEntry(entry); return }
+        guard canStartWindowsSession() else { return }
+        guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startNeonDockEntry(entry) }) else { return }
+        startNeonDockEntry(entry)
+    }
+
+    private func startNeonDockEntry(_ entry: LibraryEntry) {
+        guard canStartWindowsSession() else { return }
+        // The private game does not use a store client or cloud saves. Clear
+        // inherited provider state before passing the local program to Wine.
+        EALibrary.clearEnvironment()
+        LibraryEntry.setTransientArguments(nil, for: entry.id)
+        LibraryEntry.setGOGSetup(nil, for: entry.id)
+        LogStore.shared.log("[neondock-launch] validating the bundled game launcher")
+        startWindowsProgram(entry)
+    }
+
     /// Play in the library (Library.swift): checks that a session can start,
     /// applies the entry's launch profile and runs the same full sequence as the
     /// developer interface's buttons.
@@ -2692,19 +2712,24 @@ struct ContentView: View {
             LogStore.shared.log("[steam-start] app=\(appID) direct source=\(entry.steamProgramSource ?? "-") " +
                                 "args=\(entry.launchArguments.isEmpty ? 0 : 1) folder=\(entry.steamWorkingWindowsPath == nil ? "program" : "steam")")
         }
-        guard wine_process_is_running() == 0, wineserver_is_running() == 0, library.current == nil else {
-            library.error = "A session is already running."; return
-        }
-        // One Wine session per app run (see LibraryModel.sessionsThisRun).
-        if LibraryModel.sessionsThisRun > 0, MadeiraConfig.flag("MADEIRA_ONE_SESSION_PER_RUN") {
-            LogStore.shared.log("[session-once] launch held: \(LibraryModel.sessionsThisRun) session(s) already ran in this app run")
-            library.restartNotice = LibraryModel.restartMessage; return
-        }
+        guard canStartWindowsSession() else { return }
         // The same precondition runWineFullSequence checks: the JIT pool is
         // taken at launch, through the debugger. Without it, Play enables JIT and
         // continues from here once it is on.
         guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(entry) }) else { return }
         startLibraryEntry(entry)
+    }
+
+    private func canStartWindowsSession() -> Bool {
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0, library.current == nil else {
+            library.error = "A session is already running."; return false
+        }
+        // One Wine session per app run (see LibraryModel.sessionsThisRun).
+        if LibraryModel.sessionsThisRun > 0, MadeiraConfig.flag("MADEIRA_ONE_SESSION_PER_RUN") {
+            LogStore.shared.log("[session-once] launch held: \(LibraryModel.sessionsThisRun) session(s) already ran in this app run")
+            library.restartNotice = LibraryModel.restartMessage; return false
+        }
+        return true
     }
 
     /// The rest of Play, with JIT on: checks the entry's launch profile and starts it.
@@ -2757,6 +2782,11 @@ struct ContentView: View {
             LibraryEntry.setGOGSetup(GOGLibrary.shared.setupBatch(for: entry), for: entry.id)
             GOGGalaxy.shared.prepare(entry)
         }
+        startWindowsProgram(entry)
+    }
+
+    /// Common runtime adapter, not a catalog or store launch path.
+    private func startWindowsProgram(_ entry: LibraryEntry) {
         do { if entry.desktop != true { _ = try LibraryModel.executable(entry.launchRelativePath) }; try entry.validate() }
         catch {
             LibraryEntry.setTransientArguments(nil, for: entry.id)

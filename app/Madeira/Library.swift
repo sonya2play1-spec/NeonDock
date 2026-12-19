@@ -553,15 +553,16 @@ struct LibraryEntry: Codable, Identifiable {
     var startsSteamGameDirectly: Bool { steamAppID != nil && steamStart == "game" }
     /// What a launch starts, relative to drive_c: "The game"'s program inside the
     /// install folder, else `relativePath`.
+    var usesNeonDockLauncher: Bool {
+        relativePath == NeonDockPrivateGame.relativePath
+            && NeonDockPrivateGame.source != nil && desktop != true
+            && steamAppID == nil && epicAppName == nil && gogProductID == nil && eaOfferID == nil
+    }
+
     var launchRelativePath: String {
-        // Keep the installed entry (and its saved preferences) keyed to the
-        // shipping executable, but start the privately bundled copy through
-        // the game's own bootstrapper in its original installation folder.
-        if relativePath == NeonDockPrivateGame.relativePath,
-           NeonDockPrivateGame.source != nil, desktop != true,
-           steamAppID == nil, epicAppName == nil, gogProductID == nil {
-            return NeonDockPrivateGame.bootstrapRelativePath
-        }
+        // Keep the saved entry keyed to the original path; start the privately
+        // bundled copy through its own bootstrapper in the installation folder.
+        if usesNeonDockLauncher { return NeonDockPrivateGame.bootstrapRelativePath }
         if let app = epicAppName, epicAntiCheatOff != false, let program = Self.epicAntiCheatOffProgram[app] {
             // The program next to the one Epic names (Rocket League: Launcher.exe -> RocketLeague.exe).
             let folder = relativePath.split(separator: "/").dropLast().joined(separator: "/")
