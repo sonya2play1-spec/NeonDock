@@ -2683,6 +2683,10 @@ static BOOL winios_game_dialog_visible(void) {
     return NO;
 }
 
+int winios_has_game_dialog(void) {
+    return g_comp_game && winios_game_dialog_visible();
+}
+
 /* Main thread. The fullscreen Metal layer can show a swapchain whose HWND
  * has a smaller client area than the virtual monitor. Input and the cursor
  * must use that client area's screen coordinates, not the backbuffer size.

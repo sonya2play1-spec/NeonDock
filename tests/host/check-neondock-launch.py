@@ -30,3 +30,15 @@ assert "LibraryView(play: launchCatalogEntry," in content
 adapter = content.split("private func startWindowsProgram", 1)[1].split("static func reassertBCDSwitches", 1)[0]
 assert "runWineFullSequence(profile: entry)" in adapter
 print("NeonDock: bundled game uses its original launcher and installation directory; other games and saved entries are unchanged.")
+
+# Windowed startup prompts and the Windows desktop share the compositor's
+# transform; only ordinary gameplay should map through the Metal client rect.
+mapping = content.split("func mapPoint(", 1)[1].split("// Touch pointer mode", 1)[0]
+assert "if desktopMode || winios_has_game_dialog() != 0" in mapping
+assert mapping.index("winios_desktop_point_from_window(") < mapping.index("let client = pointerRect()")
+assert ") != 0 {" in mapping.split("winios_desktop_point_from_window(", 1)[1].split("let client", 1)[0]
+begin = content.split("private func touchModeBegan(", 1)[1].split("private func", 1)[0]
+assert "winios_has_game_dialog() == 0, tmGestureDownPoint.x >= rightHalf" in begin
+bridge = (root / "app/Madeira/Winios/Winios.m").read_text()
+assert "return g_comp_game && winios_game_dialog_visible();" in bridge
+print("NeonDock: startup dialogs use compositor coordinates and do not enter camera-swipe mode.")

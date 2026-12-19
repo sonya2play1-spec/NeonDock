@@ -86,6 +86,8 @@ void winios_session_reset(void);
 /* Ends a Dock session: explorer's desktop is asked to close (its own thread posts WM_CLOSE). */
 void winios_close_desktop(void);
 int winios_desktop_point_from_window(double wx, double wy, int *px, int *py);
+/* Main thread: whether startup GDI windows own the foreground surface. */
+int winios_has_game_dialog(void);
 /* Main thread: the client rectangle shown by the direct-mode Metal layer.
  * Returns 0 in desktop mode, for launcher dialogs, or before a valid frame. */
 int winios_game_client_rect(int *x, int *y, int *w, int *h);

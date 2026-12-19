@@ -350,12 +350,14 @@ final class MetalBackedView: UIView {
     /// point). In a desktop session the compositor letterboxes the desktop in
     /// its own frame, so it does the mapping.
     func mapPoint(_ p: CGPoint) -> (Int32, Int32) {
-        if desktopMode {
+        if desktopMode || winios_has_game_dialog() != 0 {
             let w = convert(p, to: nil)
             var px: Int32 = 0, py: Int32 = 0
-            _ = winios_desktop_point_from_window(Double(w.x), Double(w.y), &px, &py)
-            Self.cursor = CGPoint(x: CGFloat(px), y: CGFloat(py))   // keep the trackpad cursor in step
-            return (px, py)
+            // A GDI dialog is drawn by the compositor, not the Metal game surface.
+            if winios_desktop_point_from_window(Double(w.x), Double(w.y), &px, &py) != 0 {
+                Self.cursor = CGPoint(x: CGFloat(px), y: CGFloat(py))
+                return (px, py)
+            }
         }
         let client = pointerRect()
         let g = GameSurfaceLayout.map(point: p, guest: client.size, bounds: gameRect(), mode: .stretch)
@@ -473,7 +475,7 @@ final class MetalBackedView: UIView {
             tmGeneration += 1
             let rightHalf = desktopMode ? bounds.midX : visibleGame.midX
             if t.type == .direct, LibraryModel.shared.activeUsesNeonDockControls,
-               tmGestureDownPoint.x >= rightHalf {
+               winios_has_game_dialog() == 0, tmGestureDownPoint.x >= rightHalf {
                 tmLookCandidate = t
                 return   // In the look zone, holding still is not a mouse drag.
             }
